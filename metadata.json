@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "TaskFlow",
+  "description": "A calm student task management workspace for daily activities, coursework assignments, personal goals, cloud sync, and optional AI study planning.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

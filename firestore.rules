@@ -1,0 +1,245 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidOptionalCourseId(val) {
+      return val == null || isValidId(val);
+    }
+
+    function isValidOptionalDate(val) {
+      return val == null || isValidIsoDate(val);
+    }
+
+    function isValidOptionalTimestamp(val) {
+      return val == null || val is timestamp;
+    }
+
+    function isValidSubtaskItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'title', 'done', 'estimatedMinutes'])
+        && item.keys().hasOnly(['id', 'title', 'done', 'estimatedMinutes'])
+        && isValidId(item.id)
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 120
+        && item.done is bool
+        && item.estimatedMinutes is int && item.estimatedMinutes >= 5 && item.estimatedMinutes <= 240;
+    }
+
+    function isValidMilestoneItem(item) {
+      return item is map
+        && item.keys().hasAll(['id', 'title', 'done'])
+        && item.keys().hasOnly(['id', 'title', 'done'])
+        && isValidId(item.id)
+        && item.title is string && item.title.size() >= 1 && item.title.size() <= 120
+        && item.done is bool;
+    }
+
+    // Entity validation blueprints
+    function isValidUserProfile(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.sampleSeeded is bool
+        && data.dailyStudyMinutes is int && data.dailyStudyMinutes >= 30 && data.dailyStudyMinutes <= 720
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCourse(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 20
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && (!('instructor' in data) || (data.instructor is string && data.instructor.size() <= 80))
+        && data.colorKey in ['amber', 'slate', 'emerald', 'blue', 'rose', 'stone']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.notes is string && data.notes.size() <= 2000
+        && data.kind in ['activity', 'assignment']
+        && data.status in ['todo', 'in_progress', 'review', 'done']
+        && data.priority in ['low', 'medium', 'high']
+        && (!('courseId' in data) || isValidOptionalCourseId(data.courseId))
+        && (!('dueDate' in data) || isValidOptionalDate(data.dueDate))
+        && data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 1440
+        && data.subtasks is list && data.subtasks.size() <= 20
+        && (data.subtasks.size() == 0 || isValidSubtaskItem(data.subtasks[0]))
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 1000000
+        && (!('completedAt' in data) || isValidOptionalTimestamp(data.completedAt))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGoal(data, userId) {
+      return data.ownerId is string && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.category in ['academic', 'habit', 'wellness', 'career']
+        && data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 10000
+        && data.currentValue is int && data.currentValue >= 0 && data.currentValue <= 10000
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && (!('targetDate' in data) || isValidOptionalDate(data.targetDate))
+        && data.milestones is list && data.milestones.size() <= 20
+        && (data.milestones.size() == 0 || isValidMilestoneItem(data.milestones[0]))
+        && data.status in ['active', 'completed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // /users/{userId} - Private student profile & workspace settings
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['ownerId', 'displayName', 'email', 'sampleSeeded', 'dailyStudyMinutes', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['ownerId', 'displayName', 'email', 'photoUrl', 'sampleSeeded', 'dailyStudyMinutes', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().email == existing().email
+        && incoming().updatedAt == request.time
+        && (
+          // Action: update profile details or study preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'dailyStudyMinutes', 'updatedAt'])
+          // Action: mark sample semester seeded (one-way true)
+          || (
+            existing().sampleSeeded == false
+            && incoming().sampleSeeded == true
+            && incoming().diff(existing()).affectedKeys().hasOnly(['sampleSeeded', 'updatedAt'])
+          )
+        );
+
+      allow delete: if false;
+
+      // /users/{userId}/courses/{courseId}
+      match /courses/{courseId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(courseId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(courseId)
+          && incoming().keys().hasAll(['ownerId', 'code', 'name', 'colorKey', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'code', 'name', 'instructor', 'colorKey', 'createdAt', 'updatedAt'])
+          && isValidCourse(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(courseId)
+          && isValidCourse(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'instructor', 'colorKey', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(courseId);
+      }
+
+      // /users/{userId}/tasks/{taskId}
+      match /tasks/{taskId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(taskId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'notes', 'kind', 'status', 'priority', 'estimatedMinutes', 'subtasks', 'orderIndex', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'notes', 'kind', 'status', 'priority', 'courseId', 'dueDate', 'estimatedMinutes', 'subtasks', 'orderIndex', 'completedAt', 'createdAt', 'updatedAt'])
+          && isValidTask(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(taskId)
+          && isValidTask(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: edit task fields / notes / course / schedule / subtasks
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'kind', 'priority', 'courseId', 'dueDate', 'estimatedMinutes', 'subtasks', 'orderIndex', 'updatedAt'])
+            // Action: change status / Kanban move / complete or reopen
+            || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completedAt', 'orderIndex', 'updatedAt'])
+            // Action: combined edit and status update from inspector drawer
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'notes', 'kind', 'status', 'priority', 'courseId', 'dueDate', 'estimatedMinutes', 'subtasks', 'orderIndex', 'completedAt', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(taskId);
+      }
+
+      // /users/{userId}/goals/{goalId}
+      match /goals/{goalId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(goalId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(goalId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'description', 'category', 'targetValue', 'currentValue', 'unit', 'milestones', 'status', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'description', 'category', 'targetValue', 'currentValue', 'unit', 'targetDate', 'milestones', 'status', 'createdAt', 'updatedAt'])
+          && isValidGoal(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId) && isValidId(goalId)
+          && isValidGoal(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: increment/update progress value & status
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'status', 'updatedAt'])
+            // Action: toggle or edit milestones
+            || incoming().diff(existing()).affectedKeys().hasOnly(['milestones', 'updatedAt'])
+            // Action: full edit of goal definition
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'category', 'targetValue', 'currentValue', 'unit', 'targetDate', 'milestones', 'status', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(goalId);
+      }
+    }
+  }
+}
